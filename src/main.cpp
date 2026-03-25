@@ -5,6 +5,7 @@
 #include <U8g2lib.h>
 
 #include <rcl/rcl.h>
+#include <rmw_microros/rmw_microros.h>
 #include <rclc/rclc.h>
 #include <rclc/executor.h>
 
@@ -45,8 +46,8 @@ rcl_subscription_t servo_y_subscription;
 rcl_subscription_t eyes_subscription;
 rcl_timer_t timer;
 
-std_msgs__msg__String msg_x;
-std_msgs__msg__String msg_y;
+std_msgs__msg__Int32 msg_x;
+std_msgs__msg__Int32 msg_y;
 std_msgs__msg__String msg_status;
 std_msgs__msg__Int32 msg_eyes;
 
@@ -118,17 +119,19 @@ void timer_callback(rcl_timer_t * timer, int64_t last_call_time) {
 }
 
 void servo_x_callback(const void * msgin) {
-  const std_msgs__msg__String * msg = (const std_msgs__msg__String *)msgin;
-  int currentAngleX = myServoX.read();
-  if (strcmp(msg->data.data, "+") == 0 && currentAngleX < 170) myServoX.write(currentAngleX + 10);
-  else if (strcmp(msg->data.data, "-") == 0 && currentAngleX > 70) myServoX.write(currentAngleX - 10);
+  const std_msgs__msg__Int32 * msg = (const std_msgs__msg__Int32 *)msgin;
+  int targetAngleX = msg->data;
+  if (targetAngleX >= 70 && targetAngleX <= 170) {
+    myServoX.write(targetAngleX);
+  }
 }
 
 void servo_y_callback(const void * msgin) {
-  const std_msgs__msg__String * msg = (const std_msgs__msg__String *)msgin;
-  int currentAngleY = myServoY.read();
-  if (strcmp(msg->data.data, "+") == 0 && currentAngleY < 170) myServoY.write(currentAngleY + 3);
-  else if (strcmp(msg->data.data, "-") == 0 && currentAngleY > 50) myServoY.write(currentAngleY - 3);
+  const std_msgs__msg__Int32 * msg = (const std_msgs__msg__Int32 *)msgin;
+  int targetAngleY = msg->data;
+  if (targetAngleY >= 20 && targetAngleY <= 190) { // Range matched from python node
+    myServoY.write(targetAngleY);
+  }
 }
 
 void eyes_callback(const void *msg_in) {
@@ -159,12 +162,9 @@ void setup() {
   allocator = rcl_get_default_allocator();
   
   // Malloc for string buffers
-  msg_x.data.capacity = 100;
-  msg_x.data.data = (char *) malloc(msg_x.data.capacity * sizeof(char));
-  msg_y.data.capacity = 100;
-  msg_y.data.data = (char *) malloc(msg_y.data.capacity * sizeof(char));
   msg_status.data.capacity = 100;
   msg_status.data.data = (char *) malloc(msg_status.data.capacity * sizeof(char));
+  // Int32 messages for msg_x and msg_y do not require dynamic memory allocation
 
   RCCHECK(rclc_support_init(&support, 0, NULL, &allocator));
   RCCHECK(rclc_node_init_default(&node, "combined_robot_controller", "", &support));
@@ -173,10 +173,10 @@ void setup() {
     ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, String), "combined_robot_status"));
 
   RCCHECK(rclc_subscription_init_default(&servo_x_subscription, &node,
-    ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, String), "/face_direction_x"));
+    ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32), "servo_x_angle"));
     
   RCCHECK(rclc_subscription_init_default(&servo_y_subscription, &node,
-    ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, String), "/face_direction_y"));
+    ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32), "servo_y_angle"));
     
   RCCHECK(rclc_subscription_init_default(&eyes_subscription, &node,
     ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32), "eye_expression"));
@@ -192,6 +192,17 @@ void setup() {
 }
 
 void loop() {
+  static unsigned long last_ping_time = 0;
+  
+  // Ping the micro-ROS agent every 1000ms to check connection
+  if (millis() - last_ping_time > 1000) {
+    last_ping_time = millis();
+    // If agent disconnects (e.g., node was killed), rmw_uros_ping_agent fails
+    if (rmw_uros_ping_agent(100, 2) != RCL_RET_OK) {
+      error_loop(); // Call error_loop to reboot ESP and reset connection cleanly
+    }
+  }
+
   // Keep the loop clean of Serial.print to maintain the micro-ROS data stream
   RCSOFTCHECK(rclc_executor_spin_some(&executor, RCL_MS_TO_NS(100)));
   delay(10);
